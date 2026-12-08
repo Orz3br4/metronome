@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>body { margin: 0; } [hidden] { display: none !important; }</style>
+<title>細分節拍器</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+  /* 版面：單欄儀表板。速度數字最大，其下依序是開始鍵、一拍的刻度尺、音量、細分設定。 */
+  :root {
+    --bg: #edf1ef;
+    --surface: #ffffff;
+    --ink: #172524;
+    --muted: #586866;
+    --line: #cfd8d5;
+    --accent: #0f6f68;
+    --accent-ink: #ffffff;
+    --lamp: #d98e12;
+    --warn: #b3261e;
+    --font-body: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+    --font-num: "Space Grotesk", "Noto Sans TC", ui-monospace, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111817; --surface: #1a2423; --ink: #e5eeec; --muted: #94a5a2;
+      --line: #2e3c3a; --accent: #45c2b4; --accent-ink: #06201d; --lamp: #f3b94d; --warn: #ff8a80;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111817; --surface: #1a2423; --ink: #e5eeec; --muted: #94a5a2;
+    --line: #2e3c3a; --accent: #45c2b4; --accent-ink: #06201d; --lamp: #f3b94d; --warn: #ff8a80;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.5;
+    padding-block: 28px 40px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  main {
+    max-width: 520px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  h1 { font-size: 20px; font-weight: 700; margin: 0; letter-spacing: 0.04em; }
+  h2 { font-size: 14px; font-weight: 500; color: var(--muted); margin: 0; letter-spacing: 0.08em; }
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  /* 速度 */
+  .tempo { display: flex; align-items: center; justify-content: center; gap: 12px; }
+  #bpm {
+    font-family: var(--font-num);
+    font-weight: 700;
+    font-size: clamp(56px, 20vw, 88px);
+    line-height: 1;
+    width: 3.2ch;
+    min-width: 0;
+    text-align: center;
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid var(--line);
+    padding: 0 0 4px;
+    font-variant-numeric: tabular-nums;
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  #bpm::-webkit-outer-spin-button, #bpm::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .step {
+    width: 48px; height: 48px; flex: none;
+    border-radius: 50%;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    font-size: 24px; line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+    user-select: none; -webkit-user-select: none;
+  }
+  .tempo-term { text-align: center; color: var(--muted); font-size: 14px; }
+  .tempo-term b { font-family: var(--font-num); font-weight: 500; color: var(--ink); font-style: italic; }
+
+  #toggle {
+    border: 0;
+    border-radius: 10px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 700;
+    font-size: 18px;
+    letter-spacing: 0.2em;
+    padding: 14px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #toggle[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+
+  /* 一拍的刻度尺 */
+  .ruler { position: relative; height: 46px; margin: 0 6px; border-bottom: 2px solid var(--line); }
+  .tick {
+    position: absolute; bottom: 0;
+    width: 4px; margin-left: -2px;
+    height: 16px;
+    border-radius: 2px 2px 0 0;
+    background: var(--muted);
+  }
+  .tick.main { height: 34px; background: var(--ink); }
+  .tick.hit { background: var(--lamp); box-shadow: 0 0 0 4px color-mix(in srgb, var(--lamp) 35%, transparent); }
+  .ruler-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin: -8px 0 0; }
+
+  /* 音量 */
+  .slider-row { display: grid; grid-template-columns: 4.5em 1fr 3.2em; align-items: center; gap: 12px; }
+  .slider-row label { font-size: 15px; }
+  .slider-row output { font-family: var(--font-num); font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); font-size: 15px; }
+  input[type="range"] { width: 100%; min-width: 0; accent-color: var(--accent); height: 28px; margin: 0; }
+
+  /* 細分 */
+  #subbeats {
+    width: 100%;
+    font-family: var(--font-num);
+    font-size: 16px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .hint { font-size: 13px; color: var(--muted); margin: 0; }
+  #error-message { font-size: 13px; color: var(--warn); margin: 0; min-height: 1.5em; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips button {
+    border: 1px solid var(--line);
+    background: var(--bg);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 14px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .chips button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  footer { font-size: 12px; color: var(--muted); text-align: center; }
+  footer a { color: inherit; }
+</style>
+
+<main>
+  <h1>細分節拍器</h1>
+
+  <section class="panel" aria-label="速度">
+    <div class="tempo">
+      <button class="step" id="bpm-down" type="button" aria-label="速度減 1">−</button>
+      <input id="bpm" type="number" inputmode="numeric" value="100" min="1" max="999" aria-label="每分鐘拍數 BPM">
+      <button class="step" id="bpm-up" type="button" aria-label="速度加 1">+</button>
+    </div>
+    <div class="tempo-term">BPM · <b id="tempo-term">Andante</b></div>
+    <button id="toggle" type="button" aria-pressed="false">開始</button>
+    <div>
+      <div class="ruler" id="ruler" aria-hidden="true"></div>
+    </div>
+    <div class="ruler-ends" aria-hidden="true"><span>拍點</span><span>下一拍</span></div>
+  </section>
+
+  <section class="panel" aria-label="音量">
+    <h2>音量</h2>
+    <div class="slider-row">
+      <label for="volume">總音量</label>
+      <input id="volume" type="range" min="0" max="100" step="1" value="70">
+      <output id="volume-out" for="volume">70%</output>
+    </div>
+    <div class="slider-row">
+      <label for="sub-volume">細分音量</label>
+      <input id="sub-volume" type="range" min="0" max="100" step="1" value="60">
+      <output id="sub-volume-out" for="sub-volume">60%</output>
+    </div>
+    <p class="hint">細分音量是相對於主拍的大小，調到 0% 就只剩主拍。</p>
+  </section>
+
+  <section class="panel" aria-label="拍子細分">
+    <h2>拍子細分</h2>
+    <div class="chips" id="presets">
+      <button type="button" data-preset="0.5">八分</button>
+      <button type="button" data-preset="0.333,0.666">三連音</button>
+      <button type="button" data-preset="0.25,0.5,0.75">十六分</button>
+      <button type="button" data-preset="0.75">附點</button>
+      <button type="button" data-preset="0.2,0.4,0.6,0.8">五連音</button>
+      <button type="button" data-preset="0.166,0.333,0.5,0.666,0.833">六連音</button>
+      <button type="button" data-preset="0.143,0.286,0.429,0.571,0.714,0.857">七連音</button>
+      <button type="button" data-preset="0.111,0.222,0.333,0.444,0.556,0.667,0.778,0.889">九連音</button>
+      <button type="button" data-preset="0.091,0.182,0.273,0.364,0.455,0.545,0.636,0.727,0.818,0.909">十一連音</button>
+      <button type="button" data-preset="0.333,0.5,0.666">二對三</button>
+      <button type="button" data-preset="0.58">輕微 Swing</button>
+      <button type="button" data-preset="0.666">66% Swing</button>
+      <button type="button" data-preset="">清除</button>
+    </div>
+    <label class="hint" for="subbeats">或自己輸入一拍之內的位置（0 到 1 之間，用逗號分隔）</label>
+    <input id="subbeats" type="text" inputmode="decimal" autocomplete="off" placeholder="例如：0.5 或 0.25,0.5,0.75">
+    <p id="error-message" role="status"></p>
+  </section>
+
+  <footer>空白鍵：開始／停止　·　做法參考 <a href="https://nicechord.com/">NiceChord 好和弦</a>的節拍器</footer>
+</main>
+
+<script>
+(function () {
+  const LOOKAHEAD_MS = 25;        // 排程器多久檢查一次
+  const SCHEDULE_AHEAD = 0.1;     // 預先排多少秒的音
+  const MAIN = { freq: 523.25, len: 0.05 };  // C5
+  const SUB  = { freq: 392.0,  len: 0.03 };  // G4
+
+  const $ = id => document.getElementById(id);
+  const bpmEl = $('bpm'), toggleEl = $('toggle'), rulerEl = $('ruler');
+  const volEl = $('volume'), subVolEl = $('sub-volume'), subEl = $('subbeats');
+
+  let ctx = null, master = null;
+  let isPlaying = false, timerID = null, rafID = null;
+  let bpm = 100, nextNoteTime = 0;
+  let subBeatPositions = [];
+  let volume = 0.7, subVolume = 0.6;
+  let visualQueue = [];           // { time, index }，index 0 是主拍
+
+  // ---- 偏好設定（只存在這台瀏覽器） ----
+  function load() {
+    try { return JSON.parse(localStorage.getItem('metronome') || '{}'); } catch (e) { return {}; }
+  }
+  function save() {
+    try {
+      localStorage.setItem('metronome', JSON.stringify({
+        bpm, volume: volEl.value, subVolume: subVolEl.value, sub: subEl.value
+      }));
+    } catch (e) {}
+  }
+
+  // ---- 聲音 ----
+  // 滑桿用平方曲線，聽起來的大小變化比較平均
+  const masterGain = () => volume * volume * 0.5;
+
+  function ensureAudio() {
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { $('error-message').textContent = '這個瀏覽器不支援 Web Audio，無法發出聲音。'; return false; }
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = masterGain();
+      master.connect(ctx.destination);
+    }
+    if (ctx.state === 'suspended') ctx.resume();
+    return true;
+  }
+
+  function click(time, tone, peak) {
+    if (peak <= 0) return;
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.value = tone.freq;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(peak, time);
+    g.gain.exponentialRampToValueAtTime(Math.max(peak * 0.04, 0.0001), time + tone.len);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(time);
+    osc.stop(time + tone.len);
+  }
+
+  function scheduler() {
+    while (nextNoteTime < ctx.currentTime + SCHEDULE_AHEAD) {
+      const spb = 60 / bpm;
+      click(nextNoteTime, MAIN, 1);
+      visualQueue.push({ time: nextNoteTime, index: 0 });
+      subBeatPositions.forEach((pos, i) => {
+        const t = nextNoteTime + spb * pos;
+        click(t, SUB, subVolume);
+        visualQueue.push({ time: t, index: i + 1 });
+      });
+      nextNoteTime += spb;
+    }
+    timerID = setTimeout(scheduler, LOOKAHEAD_MS);
+  }
+
+  function draw() {
+    const now = ctx.currentTime;
+    visualQueue.sort((a, b) => a.time - b.time);
+    while (visualQueue.length && visualQueue[0].time <= now) {
+      const tick = rulerEl.children[visualQueue.shift().index];
+      if (tick) {
+        tick.classList.add('hit');
+        setTimeout(() => tick.classList.remove('hit'), 90);
+      }
+    }
+    rafID = requestAnimationFrame(draw);
+  }
+
+  function start() {
+    if (isPlaying || !ensureAudio()) return;
+    isPlaying = true;
+    nextNoteTime = ctx.currentTime + 0.05;
+    visualQueue = [];
+    scheduler();
+    rafID = requestAnimationFrame(draw);
+    toggleEl.textContent = '停止';
+    toggleEl.setAttribute('aria-pressed', 'true');
+  }
+
+  function stop() {
+    if (!isPlaying) return;
+    isPlaying = false;
+    clearTimeout(timerID);
+    cancelAnimationFrame(rafID);
+    visualQueue = [];
+    toggleEl.textContent = '開始';
+    toggleEl.setAttribute('aria-pressed', 'false');
+  }
+
+  // ---- 速度 ----
+  const TERMS = [[40, 'Grave'], [60, 'Largo'], [66, 'Larghetto'], [76, 'Adagio'], [108, 'Andante'],
+                 [120, 'Moderato'], [156, 'Allegro'], [176, 'Vivace'], [200, 'Presto'], [Infinity, 'Prestissimo']];
+
+  function setBPM(value, writeBack) {
+    const n = parseInt(value, 10);
+    if (isNaN(n)) { if (writeBack) bpmEl.value = bpm; return; }
+    bpm = Math.min(999, Math.max(1, n));
+    if (writeBack || n !== bpm) bpmEl.value = bpm;
+    $('tempo-term').textContent = TERMS.find(t => bpm < t[0])[1];
+    save();
+  }
+
+  // ---- 細分 ----
+  function parseSubBeats(text) {
+    const valid = [], ignored = [];
+    text.split(/[,，\s]+/).filter(s => s !== '').forEach(s => {
+      const n = Number(s);
+      if (isFinite(n) && n > 0 && n < 1) valid.push(n); else ignored.push(s);
+    });
+    return { positions: [...new Set(valid)].sort((a, b) => a - b), ignored };
+  }
+
+  function updateSubBeats() {
+    const { positions, ignored } = parseSubBeats(subEl.value);
+    subBeatPositions = positions;
+    $('error-message').textContent = ignored.length
+      ? '已忽略「' + ignored.join('、') + '」：請輸入大於 0、小於 1 的數字。' : '';
+    rulerEl.innerHTML = '';
+    [0, ...positions].forEach((pos, i) => {
+      const tick = document.createElement('span');
+      tick.className = i === 0 ? 'tick main' : 'tick';
+      tick.style.left = (pos * 100) + '%';
+      rulerEl.appendChild(tick);
+    });
+    const current = positions.join(',');
+    document.querySelectorAll('#presets button').forEach(b => {
+      const p = b.dataset.preset;
+      b.setAttribute('aria-pressed', String(p !== '' && parseSubBeats(p).positions.join(',') === current));
+    });
+    save();
+  }
+
+  // ---- 音量 ----
+  function updateVolume() {
+    volume = volEl.value / 100;
+    subVolume = subVolEl.value / 100;
+    $('volume-out').textContent = volEl.value + '%';
+    $('sub-volume-out').textContent = subVolEl.value + '%';
+    if (master) master.gain.setTargetAtTime(masterGain(), ctx.currentTime, 0.015);
+    save();
+  }
+
+  // ---- 事件 ----
+  toggleEl.addEventListener('click', () => isPlaying ? stop() : start());
+  $('bpm-down').addEventListener('click', () => setBPM(bpm - 1, true));
+  $('bpm-up').addEventListener('click', () => setBPM(bpm + 1, true));
+  bpmEl.addEventListener('input', () => setBPM(bpmEl.value, false));
+  bpmEl.addEventListener('change', () => setBPM(bpmEl.value, true));
+  bpmEl.addEventListener('focus', () => bpmEl.select());
+  bpmEl.addEventListener('keydown', e => { if (e.key === 'Enter') { setBPM(bpmEl.value, true); start(); } });
+  volEl.addEventListener('input', updateVolume);
+  subVolEl.addEventListener('input', updateVolume);
+  subEl.addEventListener('input', updateSubBeats);
+  $('presets').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    subEl.value = b.dataset.preset;
+    updateSubBeats();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.code !== 'Space' || e.target.closest('input[type="text"], input[type="number"], button')) return;
+    e.preventDefault();
+    isPlaying ? stop() : start();
+  });
+
+  // ---- 啟動 ----
+  const saved = load();
+  if (saved.volume != null) volEl.value = saved.volume;
+  if (saved.subVolume != null) subVolEl.value = saved.subVolume;
+  if (typeof saved.sub === 'string') subEl.value = saved.sub;
+  setBPM(saved.bpm != null ? saved.bpm : 100, true);
+  updateVolume();
+  updateSubBeats();
+})();
+</script>
