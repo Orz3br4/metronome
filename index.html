@@ -249,7 +249,37 @@
   // 滑桿用平方曲線，聽起來的大小變化比較平均
   const masterGain = () => volume * volume * 0.5;
 
+  // iPhone 的靜音開關預設會把網頁音效消音；把音訊工作階段設成「播放」就能照常出聲
+  let keepAlive = null;
+  function preferPlayback() {
+    try {
+      if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; }
+    } catch (e) {}
+    // 舊版 iOS 沒有 audioSession：在點擊當下播放一段無聲音訊，讓瀏覽器切到播放模式
+    const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+                  (/Macintosh/.test(navigator.userAgent) && 'ontouchend' in document);
+    if (!isIOS) return;
+    if (!keepAlive) {
+      keepAlive = new Audio(silentWavURL());
+      keepAlive.loop = true;
+      keepAlive.setAttribute('playsinline', '');
+    }
+    keepAlive.play().catch(() => {});
+  }
+  function silentWavURL() {
+    const n = 8000, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVE'); str(12, 'fmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 8000, true);
+    v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    str(36, 'data'); v.setUint32(40, n, true);
+    new Uint8Array(buf, 44).fill(128);   // 8-bit 無聲
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
+
   function ensureAudio() {
+    preferPlayback();
     if (!ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) { $('error-message').textContent = '這個瀏覽器不支援 Web Audio，無法發出聲音。'; return false; }
@@ -258,9 +288,19 @@
       master.gain.value = masterGain();
       master.connect(ctx.destination);
     }
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    // 在點擊當下播一個無聲的音，iOS 才會真正解鎖音訊
+    const unlock = ctx.createBufferSource();
+    unlock.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+    unlock.connect(ctx.destination);
+    unlock.start(0);
     return true;
   }
+
+  // 從背景切回來時，iOS 會把音訊暫停（interrupted），這裡把它接回來
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isPlaying && ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+  });
 
   function click(time, tone, peak) {
     if (peak <= 0) return;
@@ -313,6 +353,11 @@
     rafID = requestAnimationFrame(draw);
     toggleEl.textContent = '停止';
     toggleEl.setAttribute('aria-pressed', 'true');
+    setTimeout(() => {
+      if (isPlaying && ctx.state !== 'running') {
+        $('error-message').textContent = '瀏覽器還沒開放播放聲音，請按「停止」再按一次「開始」。';
+      }
+    }, 1000);
   }
 
   function stop() {
@@ -320,6 +365,7 @@
     isPlaying = false;
     clearTimeout(timerID);
     cancelAnimationFrame(rafID);
+    if (keepAlive) keepAlive.pause();
     visualQueue = [];
     toggleEl.textContent = '開始';
     toggleEl.setAttribute('aria-pressed', 'false');
