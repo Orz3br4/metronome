@@ -217,21 +217,25 @@
 
 <script>
 (function () {
-  const LOOKAHEAD_MS = 25;        // 排程器多久檢查一次
-  const SCHEDULE_AHEAD = 0.1;     // 預先排多少秒的音
+  // 做法：把「一拍」的聲音（主拍、細分各一軌）預先算成一段音訊，交給 Web Audio 無限循環播放。
+  // 循環由音訊執行緒負責、不靠 JS 計時器，所以頁面在背景或螢幕關閉時（計時器會被瀏覽器節流或暫停）仍然準確。
   const MAIN = { freq: 523.25, len: 0.05 };  // C5
   const SUB  = { freq: 392.0,  len: 0.03 };  // G4
+  const SWAP_DEBOUNCE_MS = 80;     // 連續修改速度／細分時，稍等一下再重新產生音訊
 
   const $ = id => document.getElementById(id);
   const bpmEl = $('bpm'), toggleEl = $('toggle'), rulerEl = $('ruler');
   const volEl = $('volume'), subVolEl = $('sub-volume'), subEl = $('subbeats');
 
-  let ctx = null, master = null;
-  let isPlaying = false, timerID = null, rafID = null;
-  let bpm = 100, nextNoteTime = 0;
+  let ctx = null, master = null, subGain = null;
+  let isPlaying = false, rafID = null, swapTimer = null;
+  let bpm = 100;
   let subBeatPositions = [];
   let volume = 0.7, subVolume = 0.6;
-  let visualQueue = [];           // { time, index }，index 0 是主拍
+  let voices = null;              // 目前（或即將開始）的循環音源：{ main, sub, t, spb }
+  let timeline = [];              // 給畫面用：[{ t, spb, positions }]，依開始時間排序
+  let mainCache = null;           // 主拍音訊只跟速度有關，快取起來
+  let litIndex = -1;
 
   // ---- 偏好設定（只存在這台瀏覽器） ----
   function load() {
@@ -249,16 +253,18 @@
   // 滑桿用平方曲線，聽起來的大小變化比較平均
   const masterGain = () => volume * volume * 0.5;
 
-  // iPhone 的靜音開關預設會把網頁音效消音；把音訊工作階段設成「播放」就能照常出聲
+  const UA = navigator.userAgent;
+  const isIOS = /iP(hone|ad|od)/.test(UA) || (/Macintosh/.test(UA) && 'ontouchend' in document);
+  const isMobile = isIOS || /Android/.test(UA);
+
+  // 手機上同時播放一段無聲的 <audio>：
+  // - iPhone 靜音開關不會把節拍器消音（舊版 iOS 沒有 audioSession 時特別需要）
+  // - 系統把這個頁面當成「正在播放媒體」，切到背景或鎖定螢幕時比較不會被暫停
+  // - 鎖定畫面／通知列會出現播放控制（搭配下面的 Media Session）
   let keepAlive = null;
   function preferPlayback() {
-    try {
-      if (navigator.audioSession) { navigator.audioSession.type = 'playback'; return; }
-    } catch (e) {}
-    // 舊版 iOS 沒有 audioSession：在點擊當下播放一段無聲音訊，讓瀏覽器切到播放模式
-    const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
-                  (/Macintosh/.test(navigator.userAgent) && 'ontouchend' in document);
-    if (!isIOS) return;
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+    if (!isMobile) return;
     if (!keepAlive) {
       keepAlive = new Audio(silentWavURL());
       keepAlive.loop = true;
@@ -267,7 +273,8 @@
     keepAlive.play().catch(() => {});
   }
   function silentWavURL() {
-    const n = 8000, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+    // 6 秒：Android Chrome 只替長度超過 5 秒的媒體顯示通知列控制
+    const n = 8000 * 6, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
     const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
     str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVE'); str(12, 'fmt ');
     v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
@@ -287,6 +294,9 @@
       master = ctx.createGain();
       master.gain.value = masterGain();
       master.connect(ctx.destination);
+      subGain = ctx.createGain();
+      subGain.gain.value = subVolume;
+      subGain.connect(master);
     }
     if (ctx.state !== 'running') ctx.resume().catch(() => {});
     // 在點擊當下播一個無聲的音，iOS 才會真正解鎖音訊
@@ -297,62 +307,137 @@
     return true;
   }
 
-  // 從背景切回來時，iOS 會把音訊暫停（interrupted），這裡把它接回來
+  // 從背景切回來時，iOS 可能把音訊暫停（interrupted），這裡把它接回來
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && isPlaying && ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+    if (document.hidden || !isPlaying) return;
+    if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+    if (keepAlive && keepAlive.paused) keepAlive.play().catch(() => {});
   });
 
-  function click(time, tone, peak) {
-    if (peak <= 0) return;
-    const osc = ctx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.value = tone.freq;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(peak, time);
-    g.gain.exponentialRampToValueAtTime(Math.max(peak * 0.04, 0.0001), time + tone.len);
-    osc.connect(g);
-    g.connect(master);
-    osc.start(time);
-    osc.stop(time + tone.len);
-  }
-
-  function scheduler() {
-    while (nextNoteTime < ctx.currentTime + SCHEDULE_AHEAD) {
-      const spb = 60 / bpm;
-      click(nextNoteTime, MAIN, 1);
-      visualQueue.push({ time: nextNoteTime, index: 0 });
-      subBeatPositions.forEach((pos, i) => {
-        const t = nextNoteTime + spb * pos;
-        click(t, SUB, subVolume);
-        visualQueue.push({ time: t, index: i + 1 });
-      });
-      nextNoteTime += spb;
+  // 產生長度剛好一拍的音訊，在 positions（0~1）的位置放上一聲「嗒」。
+  // 音色比照原本的方波振盪器：奇次諧波疊成方波，並在 tone.len 內指數衰減到 4%。
+  function renderBeat(frames, positions, tone) {
+    const sr = ctx.sampleRate;
+    const buf = ctx.createBuffer(1, frames, sr);
+    const data = buf.getChannelData(0);
+    const len = Math.round(tone.len * sr);
+    const decay = Math.log(0.04) / len;
+    const maxH = Math.floor(Math.min(8000, sr / 2) / tone.freq);
+    const wave = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const ph = 2 * Math.PI * tone.freq * i / sr;
+      let s = 0;
+      for (let h = 1; h <= maxH; h += 2) s += Math.sin(h * ph) / h;
+      wave[i] = s * (4 / Math.PI) * Math.exp(decay * i);
     }
-    timerID = setTimeout(scheduler, LOOKAHEAD_MS);
+    positions.forEach(pos => {
+      const at = Math.round(pos * frames);
+      for (let i = 0; i < len; i++) data[(at + i) % frames] += wave[i];  // 超出一拍的尾巴繞回開頭
+    });
+    return buf;
   }
 
+  function mainBuffer(frames) {
+    if (!mainCache || mainCache.frames !== frames) mainCache = { frames, buffer: renderBeat(frames, [0], MAIN) };
+    return mainCache.buffer;
+  }
+
+  function loopSource(buffer, dest, t) {
+    const s = ctx.createBufferSource();
+    s.buffer = buffer;
+    s.loop = true;
+    s.connect(dest);
+    s.start(t);
+    return s;
+  }
+
+  function stopVoices(v, t) {
+    [v.main, v.sub].forEach(s => { if (s) { try { s.stop(t); } catch (e) {} } });
+  }
+
+  // 依目前的速度與細分排一組新的循環音源。播放中修改時，在下一個拍點無縫接上，不會亂掉拍子。
+  function scheduleLoop() {
+    clearTimeout(swapTimer);
+    const now = ctx.currentTime;
+    const frames = Math.max(1, Math.round(ctx.sampleRate * 60 / bpm));
+    const spb = frames / ctx.sampleRate;
+    let t;
+    if (!voices) {
+      t = now + 0.05;
+    } else if (voices.t > now + 0.005) {
+      // 上一組還沒開始（連續修改），直接取代它
+      t = voices.t;
+      stopVoices(voices, 0);
+    } else {
+      t = voices.t + Math.ceil((now + 0.02 - voices.t) / voices.spb) * voices.spb;
+      stopVoices(voices, t);
+    }
+    voices = {
+      main: loopSource(mainBuffer(frames), master, t),
+      sub: subBeatPositions.length ? loopSource(renderBeat(frames, subBeatPositions, SUB), subGain, t) : null,
+      t, spb
+    };
+    timeline = timeline.filter(e => e.t < t);
+    timeline.push({ t, spb, positions: subBeatPositions.slice() });
+  }
+
+  function reschedule() {
+    if (!isPlaying) return;
+    clearTimeout(swapTimer);
+    swapTimer = setTimeout(scheduleLoop, SWAP_DEBOUNCE_MS);
+  }
+
+  // 畫面直接從音訊時鐘算出目前在一拍裡的哪裡；切到背景時 requestAnimationFrame 會停，回來後自動對齊
   function draw() {
     const now = ctx.currentTime;
-    visualQueue.sort((a, b) => a.time - b.time);
-    while (visualQueue.length && visualQueue[0].time <= now) {
-      const tick = rulerEl.children[visualQueue.shift().index];
-      if (tick) {
-        tick.classList.add('hit');
-        setTimeout(() => tick.classList.remove('hit'), 90);
+    while (timeline.length > 1 && timeline[1].t <= now) timeline.shift();
+    const seg = timeline[0];
+    let lit = -1;
+    if (seg && now >= seg.t) {
+      const phase = ((now - seg.t) / seg.spb) % 1;
+      const pts = [0, ...seg.positions];
+      for (let i = pts.length - 1; i >= 0; i--) {
+        const dt = (phase - pts[i]) * seg.spb;
+        if (dt >= 0) { if (dt < 0.09) lit = i; break; }
       }
     }
+    setLit(lit);
     rafID = requestAnimationFrame(draw);
+  }
+
+  function setLit(i) {
+    if (i === litIndex) return;
+    const old = rulerEl.children[litIndex], cur = rulerEl.children[i];
+    if (old) old.classList.remove('hit');
+    if (cur) cur.classList.add('hit');
+    litIndex = i;
+  }
+
+  // ---- 鎖定畫面／通知列控制 ----
+  function updateMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      if (window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({ title: bpm + ' BPM', artist: '細分節拍器' });
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch (e) {}
+  }
+  if ('mediaSession' in navigator) {
+    const handle = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch (e) {} };
+    handle('play', () => start());
+    handle('pause', () => stop());
+    handle('stop', () => stop());
   }
 
   function start() {
     if (isPlaying || !ensureAudio()) return;
     isPlaying = true;
-    nextNoteTime = ctx.currentTime + 0.05;
-    visualQueue = [];
-    scheduler();
+    voices = null;
+    timeline = [];
+    scheduleLoop();
     rafID = requestAnimationFrame(draw);
     toggleEl.textContent = '停止';
     toggleEl.setAttribute('aria-pressed', 'true');
+    updateMediaSession();
     setTimeout(() => {
       if (isPlaying && ctx.state !== 'running') {
         $('error-message').textContent = '瀏覽器還沒開放播放聲音，請按「停止」再按一次「開始」。';
@@ -363,12 +448,16 @@
   function stop() {
     if (!isPlaying) return;
     isPlaying = false;
-    clearTimeout(timerID);
+    clearTimeout(swapTimer);
     cancelAnimationFrame(rafID);
+    if (voices) stopVoices(voices, 0);
+    voices = null;
+    timeline = [];
+    setLit(-1);
     if (keepAlive) keepAlive.pause();
-    visualQueue = [];
     toggleEl.textContent = '開始';
     toggleEl.setAttribute('aria-pressed', 'false');
+    updateMediaSession();
   }
 
   // ---- 速度 ----
@@ -381,6 +470,8 @@
     bpm = Math.min(999, Math.max(1, n));
     if (writeBack || n !== bpm) bpmEl.value = bpm;
     $('tempo-term').textContent = TERMS.find(t => bpm < t[0])[1];
+    reschedule();
+    updateMediaSession();
     save();
   }
 
@@ -406,6 +497,8 @@
       tick.style.left = (pos * 100) + '%';
       rulerEl.appendChild(tick);
     });
+    litIndex = -1;
+    reschedule();
     const current = positions.join(',');
     document.querySelectorAll('#presets button').forEach(b => {
       const p = b.dataset.preset;
@@ -421,6 +514,7 @@
     $('volume-out').textContent = volEl.value + '%';
     $('sub-volume-out').textContent = subVolEl.value + '%';
     if (master) master.gain.setTargetAtTime(masterGain(), ctx.currentTime, 0.015);
+    if (subGain) subGain.gain.setTargetAtTime(subVolume, ctx.currentTime, 0.015);
     save();
   }
 
